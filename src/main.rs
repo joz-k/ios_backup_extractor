@@ -927,6 +927,16 @@ fn check_backup_version(version: &str) -> Result<()> {
 // ----------------------------------------------------------------
 // iCloud UUID → original filename mapping
 
+// Extended-attribute values may be stored either as plist string nodes or as
+// raw UTF-8 data blobs; both representations must be accepted.
+fn plist_value_as_utf8(v: &plist::Value) -> Option<String> {
+    match v {
+        plist::Value::String(s) => Some(s.clone()),
+        plist::Value::Data(d) => std::str::from_utf8(d).ok().map(|s| s.to_string()),
+        _ => None,
+    }
+}
+
 fn map_icloud_uuid_to_filename(conn: &Connection, opts: &Options)
 -> Result<HashMap<String, String>> {
     let sql = "SELECT relativePath, file FROM files
@@ -981,21 +991,21 @@ fn map_icloud_uuid_to_filename(conn: &Connection, opts: &Options)
         };
         let Some(orig_filename) = dict
             .get("com.apple.assetsd.originalFilename")
-            .and_then(|v| v.as_string())
+            .and_then(plist_value_as_utf8)
         else {
             continue;
         };
         let stem = orig_filename
             .rsplit_once('.')
             .map(|(base, _)| base)
-            .unwrap_or(orig_filename);
+            .unwrap_or(orig_filename.as_str());
         let Some(uuid) = dict
             .get("com.apple.assetsd.cloudAsset.UUID")
-            .and_then(|v| v.as_string())
+            .and_then(plist_value_as_utf8)
         else {
             continue;
         };
-        map.insert(uuid.to_string(), stem.to_string());
+        map.insert(uuid, stem.to_string());
     }
 
     Ok(map)
@@ -2363,6 +2373,72 @@ mod tests {
         map.insert("UUID-1".to_string(), "IMG_5555".to_string());
         assert_eq!(replace_icloud_filename("UUID-1.HEIC", &map), "IMG_5555.HEIC");
         assert_eq!(replace_icloud_filename("UUID-2.HEIC", &map), "UUID-2.HEIC");
+    }
+
+    #[test]
+    fn plist_value_utf8_representations() {
+        assert_eq!(
+            plist_value_as_utf8(&plist::Value::String("IMG_0001.HEIC".into())),
+            Some("IMG_0001.HEIC".to_string())
+        );
+        assert_eq!(
+            plist_value_as_utf8(&plist::Value::Data(b"IMG_0001.HEIC".to_vec())),
+            Some("IMG_0001.HEIC".to_string())
+        );
+        assert_eq!(plist_value_as_utf8(&plist::Value::Data(vec![0xff, 0xfe])), None);
+        assert_eq!(plist_value_as_utf8(&plist::Value::Boolean(true)), None);
+    }
+
+    #[test]
+    fn icloud_uuid_map_accepts_data_xattrs() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE files (domain TEXT, relativePath TEXT, file BLOB);")
+            .unwrap();
+
+        let insert = |path: &str, filename: plist::Value, uuid: plist::Value| {
+            let mut inner = plist::Dictionary::new();
+            inner.insert("com.apple.assetsd.originalFilename".into(), filename);
+            inner.insert("com.apple.assetsd.cloudAsset.UUID".into(), uuid);
+            let mut inner_bytes = Vec::new();
+            plist::Value::Dictionary(inner)
+                .to_writer_binary(&mut inner_bytes)
+                .unwrap();
+            let mut outer = plist::Dictionary::new();
+            outer.insert(
+                "$objects".into(),
+                plist::Value::Array(vec![
+                    plist::Value::String("$null".into()),
+                    plist::Value::String("x".into()),
+                    plist::Value::String("y".into()),
+                    plist::Value::Data(inner_bytes),
+                    plist::Value::String("z".into()),
+                ]),
+            );
+            let mut blob = Vec::new();
+            plist::Value::Dictionary(outer)
+                .to_writer_binary(&mut blob)
+                .unwrap();
+            conn.execute(
+                "INSERT INTO files VALUES ('CameraRollDomain', ?1, ?2)",
+                rusqlite::params![path, blob],
+            )
+            .unwrap();
+        };
+
+        insert(
+            "Media/PhotoData/CPLAssets/group1/UUID-STR.HEIC",
+            plist::Value::String("IMG_1111.HEIC".into()),
+            plist::Value::String("UUID-STR".into()),
+        );
+        insert(
+            "Media/PhotoData/CPLAssets/group1/UUID-DATA.HEIC",
+            plist::Value::Data(b"IMG_2222.HEIC".to_vec()),
+            plist::Value::Data(b"UUID-DATA".to_vec()),
+        );
+
+        let map = map_icloud_uuid_to_filename(&conn, &Options::default()).unwrap();
+        assert_eq!(map.get("UUID-STR").map(String::as_str), Some("IMG_1111"));
+        assert_eq!(map.get("UUID-DATA").map(String::as_str), Some("IMG_2222"));
     }
 
     #[test]
