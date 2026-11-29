@@ -914,8 +914,8 @@ fn check_backup_version(version: &str) -> Result<()> {
 
     if major < 3 || (major == 3 && minor < 3) {
         bail!(
-            concat!("Error: This tool supports iOS backups since version 3.3.\n",
-                    "Found version: {major}.{minor}")
+            "Error: This tool supports iOS backups since version 3.3.\n\
+             Found version: {major}.{minor}"
         );
     }
     Ok(())
@@ -2295,8 +2295,10 @@ mod tests {
     fn backup_version_check() {
         assert!(check_backup_version("3.3").is_ok());
         assert!(check_backup_version("4.0").is_ok());
-        assert!(check_backup_version("3.2").is_err());
-        assert!(check_backup_version("2.9").is_err());
         assert!(check_backup_version("").is_err());
+        let err = check_backup_version("3.2").unwrap_err().to_string();
+        assert!(err.contains("Found version: 3.2"), "got: {err}");
+        let err = check_backup_version("2.9").unwrap_err().to_string();
+        assert!(err.contains("Found version: 2.9"), "got: {err}");
     }
 }
