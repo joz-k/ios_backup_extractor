@@ -732,7 +732,10 @@ fn read_manifest_plist(dir: &Path) -> Option<ManifestInfo> {
             fields.insert(format!("Lockdown/{key}"), plist_string(lockdown, key));
         }
     } else {
-        for key in LOCKDOWN_KEYS {
+        // Without a Lockdown section, only the two device-identity keys are
+        // listed (empty); the remaining keys are reported only when the
+        // section exists.
+        for key in ["SerialNumber", "UniqueDeviceID"] {
             fields.insert(format!("Lockdown/{key}"), String::new());
         }
     }
@@ -2317,6 +2320,41 @@ mod tests {
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dst), mode(&fresh));
         assert_eq!(fs::read(&dst).unwrap(), b"content");
+    }
+
+    #[test]
+    fn manifest_lockdown_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plist_path = tmp.path().join("Manifest.plist");
+        let mut dict = plist::Dictionary::new();
+        dict.insert("Version".into(), "10.0".into());
+
+        // No Lockdown section: only the two identity keys, empty.
+        plist::Value::Dictionary(dict.clone())
+            .to_file_xml(&plist_path)
+            .unwrap();
+        let info = read_manifest_plist(tmp.path()).unwrap();
+        let lockdown: Vec<&String> = info
+            .fields
+            .keys()
+            .filter(|k| k.starts_with("Lockdown/"))
+            .collect();
+        assert_eq!(lockdown, ["Lockdown/SerialNumber", "Lockdown/UniqueDeviceID"]);
+        assert!(lockdown.iter().all(|k| info.fields[*k].is_empty()));
+
+        // Lockdown section present: all six keys are reported, missing ones empty.
+        dict.insert(
+            "Lockdown".into(),
+            plist::Value::Dictionary(plist::Dictionary::new()),
+        );
+        plist::Value::Dictionary(dict).to_file_xml(&plist_path).unwrap();
+        let info = read_manifest_plist(tmp.path()).unwrap();
+        for key in LOCKDOWN_KEYS {
+            assert_eq!(
+                info.fields.get(&format!("Lockdown/{key}")).map(String::as_str),
+                Some("")
+            );
+        }
     }
 
     #[test]
