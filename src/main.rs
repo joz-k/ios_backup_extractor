@@ -1932,8 +1932,22 @@ fn ensure_dir(dir: &Path) -> Result<()> {
         .map_err(|e| anyhow!("Error: Failed to create directory \"{}\": {e}", dir.display()))
 }
 
+// Extracted media must get default permissions (0666 & ~umask), not the backup
+// blob's restrictive mode; fs::copy would also carry over macOS xattrs/ACLs.
+// On Windows, fs::copy's attribute preservation is intentional.
+#[cfg(not(windows))]
+fn copy_file_contents(from: &Path, to: &Path) -> io::Result<u64> {
+    let mut src = fs::File::open(from)?;
+    let mut dst = fs::File::create(to)?;
+    io::copy(&mut src, &mut dst)
+}
+
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
-    fs::copy(from, to).map_err(|e| {
+    #[cfg(not(windows))]
+    let copied = copy_file_contents(from, to);
+    #[cfg(windows)]
+    let copied = fs::copy(from, to);
+    copied.map_err(|e| {
         anyhow!(
             "Error: Failed to copy \"{}\" to \"{}\": {e}",
             from.display(),
@@ -2281,6 +2295,28 @@ mod tests {
             split_msg_filename("Library/SMS/Attachments/.hidden"),
             ("Unknown".to_string(), "bin".to_string())
         );
+    }
+
+    // The copy must get 0666 & ~umask, not the source blob's mode. A freshly
+    // created file in the same process is the umask reference, so the test
+    // holds under any umask.
+    #[cfg(unix)]
+    #[test]
+    fn copy_file_default_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        let fresh = tmp.path().join("fresh");
+        fs::write(&src, b"content").unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::File::create(&fresh).unwrap();
+
+        copy_file(&src, &dst).unwrap();
+
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dst), mode(&fresh));
+        assert_eq!(fs::read(&dst).unwrap(), b"content");
     }
 
     #[test]
