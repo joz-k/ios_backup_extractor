@@ -2032,9 +2032,13 @@ fn set_creation_time_windows(path: &Path, time: DateTime<Local>) -> io::Result<(
     use windows_sys::Win32::Storage::FileSystem::SetFileTime;
 
     let file = fs::OpenOptions::new().write(true).open(path)?;
-    // FILETIME: 100ns intervals since 1601-01-01
-    let intervals = (time.timestamp() as u64 + 11_644_473_600) * 10_000_000
-        + (time.timestamp_subsec_nanos() / 100) as u64;
+    // FILETIME: 100ns intervals since 1601-01-01. Dates before that epoch are
+    // unrepresentable; leave the creation time unset rather than wrapping.
+    let secs = time.timestamp() + 11_644_473_600;
+    if secs < 0 {
+        return Ok(());
+    }
+    let intervals = secs as u64 * 10_000_000 + (time.timestamp_subsec_nanos() / 100) as u64;
     let ft = windows_sys::Win32::Foundation::FILETIME {
         dwLowDateTime: intervals as u32,
         dwHighDateTime: (intervals >> 32) as u32,
