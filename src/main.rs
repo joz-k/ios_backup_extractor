@@ -2028,10 +2028,16 @@ fn set_birthtime_macos(path: &Path, time: DateTime<Local>) -> io::Result<()> {
 
 #[cfg(windows)]
 fn set_creation_time_windows(path: &Path, time: DateTime<Local>) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::SetFileTime;
+    use windows_sys::Win32::Storage::FileSystem::{SetFileTime, FILE_WRITE_ATTRIBUTES};
 
-    let file = fs::OpenOptions::new().write(true).open(path)?;
+    // Request only FILE_WRITE_ATTRIBUTES, not GENERIC_WRITE: copied files may
+    // carry the read-only attribute, which makes a write-open fail, while
+    // attribute-only access still permits setting the creation time.
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .open(path)?;
     // FILETIME: 100ns intervals since 1601-01-01. Dates before that epoch are
     // unrepresentable; leave the creation time unset rather than wrapping.
     let secs = time.timestamp() + 11_644_473_600;
