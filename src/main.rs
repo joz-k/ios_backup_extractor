@@ -251,12 +251,6 @@ struct BackupEntry {
     location: PathBuf,
 }
 
-struct Backup {
-    dir: PathBuf,
-    manifest: ManifestInfo,
-    status: StatusInfo,
-}
-
 // ----------------------------------------------------------------
 
 fn main() {
@@ -317,7 +311,7 @@ fn run(cli: Cli) -> Result<()> {
     };
     let target = target.trim();
 
-    let backup = resolve_backup(&opts, target)?;
+    let backup_dir = resolve_backup(&opts, target)?;
 
     let Some(ref out) = cli.out else {
         bail!("Error: --out OUT_DIRECTORY option not specified.");
@@ -329,7 +323,7 @@ fn run(cli: Cli) -> Result<()> {
 
     validate_common(&cli, &mut opts)?;
 
-    extract_media_files(&opts, &backup)
+    extract_media_files(&opts, &backup_dir)
 }
 
 // ----------------------------------------------------------------
@@ -614,26 +608,15 @@ fn enumerate_backups(opts: &Options) -> Result<BTreeMap<String, BackupEntry>> {
 
 // ----------------------------------------------------------------
 
-fn resolve_backup(opts: &Options, arg: &str) -> Result<Backup> {
+// Locate the backup directory only. Manifest.plist / Status.plist are read
+// later, during extraction, so argument errors (e.g. a missing --out) are
+// reported before any plist read failure.
+fn resolve_backup(opts: &Options, arg: &str) -> Result<PathBuf> {
     let as_dir = Path::new(arg);
 
     // first try to resolve the argument as a device backup directory
     if as_dir.join("Manifest.db").is_file() {
-        let Some(manifest) = read_manifest_plist(as_dir) else {
-            bail!(
-                "Error: Unable to read \"{}/Manifest.plist\".",
-                as_dir.display()
-            );
-        };
-        let status = read_status_plist(as_dir).unwrap_or(StatusInfo {
-            version: String::new(),
-            fields: BTreeMap::new(),
-        });
-        return Ok(Backup {
-            dir: as_dir.to_path_buf(),
-            manifest,
-            status,
-        });
+        return Ok(as_dir.to_path_buf());
     }
 
     // then try to resolve it as a device serial number
@@ -646,17 +629,7 @@ fn resolve_backup(opts: &Options, arg: &str) -> Result<Backup> {
                 entry.location.display()
             ),
         );
-        return Ok(Backup {
-            dir: entry.location.clone(),
-            manifest: ManifestInfo {
-                is_encrypted: entry.manifest.is_encrypted,
-                fields: entry.manifest.fields.clone(),
-            },
-            status: StatusInfo {
-                version: entry.status.version.clone(),
-                fields: entry.status.fields.clone(),
-            },
-        });
+        return Ok(entry.location.clone());
     }
 
     bail!("Error: ‘{arg}’ doesn't look like a device serial number or an iOS backup directory.")
@@ -1025,16 +998,26 @@ fn replace_icloud_filename(uuid_filename: &str, map: &HashMap<String, String>) -
 // ----------------------------------------------------------------
 // Main extraction
 
-fn extract_media_files(opts: &Options, backup: &Backup) -> Result<()> {
+fn extract_media_files(opts: &Options, backup_dir: &Path) -> Result<()> {
     if opts.dry {
         eprintln!("Info: \"--dry\" mode enabled. No files will be copied.");
     }
 
-    if backup.manifest.is_encrypted {
+    let Some(manifest) = read_manifest_plist(backup_dir) else {
+        bail!(
+            "Error: Unable to read \"{}/Manifest.plist\".",
+            backup_dir.display()
+        );
+    };
+    if manifest.is_encrypted {
         bail!("Error: Device backup is encrypted. Encrypted backups are not supported.");
     }
 
-    check_backup_version(&backup.status.version)?;
+    let status = read_status_plist(backup_dir).unwrap_or(StatusInfo {
+        version: String::new(),
+        fields: BTreeMap::new(),
+    });
+    check_backup_version(&status.version)?;
 
     // databases are copied to a temp dir and opened read-only, so the live
     // backup is never touched (it may be in use by iTunes/Finder)
@@ -1047,10 +1030,10 @@ fn extract_media_files(opts: &Options, backup: &Backup) -> Result<()> {
         &format!("Info: Temp directory: {}", tmp.path().display()),
     );
 
-    let aux = create_aux_file_list(opts, &backup.dir, tmp.path());
+    let aux = create_aux_file_list(opts, backup_dir, tmp.path());
 
     let tmp_manifest = tmp.path().join("Manifest.db");
-    fs::copy(backup.dir.join("Manifest.db"), &tmp_manifest)
+    fs::copy(backup_dir.join("Manifest.db"), &tmp_manifest)
         .map_err(|e| anyhow!("Error: File copy failed: {e}"))?;
 
     let conn = Connection::open_with_flags(&tmp_manifest, OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -1069,7 +1052,7 @@ fn extract_media_files(opts: &Options, backup: &Backup) -> Result<()> {
 
     let mut extractor = Extractor {
         opts,
-        backup_dir: &backup.dir,
+        backup_dir,
         aux: &aux,
         file_index: 1,
     };
@@ -1149,7 +1132,7 @@ fn extract_media_files(opts: &Options, backup: &Backup) -> Result<()> {
 
     // message attachments
     if opts.add_message_media {
-        let attachments = list_message_attachments(opts, &backup.dir, tmp.path());
+        let attachments = list_message_attachments(opts, backup_dir, tmp.path());
         if !attachments.is_empty() {
             eprintln!("  ╭────┤Extracting from: [Message Attachments]");
 
