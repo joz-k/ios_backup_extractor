@@ -1230,10 +1230,8 @@ impl Extractor<'_> {
             .and_then(|v| archived_time(v, "Birth", file_id, opts));
 
         // skip files older than the --since date (unknown dates are kept)
-        if let (Some(since), Some(lm)) = (opts.since, last_modified) {
-            if lm.date_naive() < since {
-                return Ok(());
-            }
+        if let (Some(since), Some(lm)) = (opts.since, last_modified) && lm.date_naive() < since {
+            return Ok(());
         }
 
         // album folder or date-based folder
@@ -1863,10 +1861,8 @@ fn find_unique_filename(
     opts: &Options,
 ) -> Result<Option<String>> {
     let mut filename = filename.to_string();
-    if opts.prepend_date {
-        if let Some(t) = last_modified {
-            filename = format!("{}{}", t.format(opts.date_sep.strftime()), filename);
-        }
+    if opts.prepend_date && let Some(t) = last_modified {
+        filename = format!("{}{}", t.format(opts.date_sep.strftime()), filename);
     }
 
     if !out_dir.join(&filename).exists() {
@@ -1987,7 +1983,7 @@ fn set_birthtime_macos(path: &Path, time: DateTime<Local>) -> io::Result<()> {
     let c_path = CString::new(path.as_os_str().as_bytes())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let mut attrs: libc::attrlist = unsafe { std::mem::zeroed() };
-    attrs.bitmapcount = libc::ATTR_BIT_MAP_COUNT as u16;
+    attrs.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
     attrs.commonattr = libc::ATTR_CMN_CRTIME;
     let ts = libc::timespec {
         tv_sec: time.timestamp(),
@@ -2089,10 +2085,8 @@ fn terminal_width() -> usize {
     // Under MinTTY, stdout is a pty pipe, yet Windows may still expose a stub
     // console with a default 80-column buffer; querying it would mask the
     // real pty width and short-circuit the MSYS fallback below.
-    if io::stdout().is_terminal() {
-        if let Some((w, _)) = terminal_size::terminal_size() {
-            return w.0 as usize;
-        }
+    if io::stdout().is_terminal() && let Some((w, _)) = terminal_size::terminal_size() {
+        return w.0 as usize;
     }
     msys_terminal_width().unwrap_or(80)
 }
